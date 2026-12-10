@@ -20,6 +20,8 @@ export async function bootstrap(opts: {
   if (config.DATABASE_URL) {
     db = await createPostgresDb(config.DATABASE_URL);
     console.log("Database: Postgres (DATABASE_URL)");
+  } else if (process.env.VERCEL) {
+    throw new Error("DATABASE_URL is not set. Vercel Functions have no lasting disk, so a Postgres database is required.");
   } else {
     // Loaded only when needed, so hosted deployments never start the embedded database.
     const { createPgliteDb } = await import("./db/pglite.ts");
