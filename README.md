@@ -2,6 +2,8 @@
 
 Sign up, upload your documents, and ask questions in plain language. Every answer comes only from your own documents and shows the exact passage it came from. If the documents don't contain the answer, DocChat says so instead of guessing.
 
+**Live:** https://virallens-docchat.vercel.app
+
 ## Contents
 
 - [Run it](#run-it)
