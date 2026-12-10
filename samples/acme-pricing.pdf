@@ -1,0 +1,61 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Length 655 >>
+stream
+BT /F1 10 Tf 72 740 Td (Acme Cloud - Plans and Pricing) Tj ET
+BT /F1 10 Tf 72 700 Td (Plan) Tj ET
+BT /F1 10 Tf 220 700 Td (Monthly price) Tj ET
+BT /F1 10 Tf 360 700 Td (Storage) Tj ET
+BT /F1 10 Tf 460 700 Td (Users) Tj ET
+BT /F1 10 Tf 72 685 Td (Starter) Tj ET
+BT /F1 10 Tf 220 685 Td ($9) Tj ET
+BT /F1 10 Tf 360 685 Td (50 GB) Tj ET
+BT /F1 10 Tf 460 685 Td (1) Tj ET
+BT /F1 10 Tf 72 670 Td (Pro) Tj ET
+BT /F1 10 Tf 220 670 Td ($29) Tj ET
+BT /F1 10 Tf 360 670 Td (500 GB) Tj ET
+BT /F1 10 Tf 460 670 Td (5) Tj ET
+BT /F1 10 Tf 72 655 Td (Team) Tj ET
+BT /F1 10 Tf 220 655 Td ($99) Tj ET
+BT /F1 10 Tf 360 655 Td (5 TB) Tj ET
+BT /F1 10 Tf 460 655 Td (25) Tj ET
+endstream
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 3 0 R >>
+endobj
+5 0 obj
+<< /Length 236 >>
+stream
+BT /F1 10 Tf 72 740 Td (Refunds) Tj ET
+BT /F1 10 Tf 72 720 Td (Customers may request a full refund within 30 days of purchase.) Tj ET
+BT /F1 10 Tf 72 705 Td (Refunds are paid to the original payment method within 5 business days.) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000142 00000 n 
+0000000848 00000 n 
+0000000974 00000 n 
+0000001261 00000 n 
+0000001387 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+1436
+%%EOF
