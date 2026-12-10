@@ -1,151 +1,118 @@
-# DocChat: chat with your documents
+# DocChat
 
-Sign up, upload your documents, and ask questions in plain language. Every answer comes only from your own documents and shows the exact passage it came from. If the documents don't contain the answer, DocChat says so instead of guessing.
+Upload your documents, ask questions in plain English, and get answers that come only from your files, each with the exact passage it came from. If the answer isn't in your documents, DocChat tells you so instead of guessing.
 
-**Live:** https://virallens-docchat.vercel.app
+**Try it live:** https://virallens-docchat.vercel.app
 
-## Contents
+I built this for the ViralLens take-home. The brief came with six things real users had said, and almost every decision below traces back to one of them. The one that shaped the project most was *"a wrong answer is worse than no answer."*
 
-- [Run it](#run-it)
-- [Deploy](#deploy)
-- [How it works](#how-it-works)
-- [What users asked for, and how it's handled](#what-users-asked-for-and-how-its-handled)
-- [Decisions and trade-offs](#decisions-and-trade-offs)
-- [What I chose not to build](#what-i-chose-not-to-build)
-- [Biggest risks](#biggest-risks)
-- [Testing](#testing)
-- [Configuration](#configuration)
-- [Project layout](#project-layout)
+## Running it locally
 
-## Run it
-
-You need **Node.js 22 or newer** and a **Gemini API key** (free at https://aistudio.google.com/apikey). Docker and a database server aren't needed: the database runs inside the app.
+You'll need Node.js 22 or newer and a Gemini API key. You can get one free at https://aistudio.google.com/apikey. You don't need Docker or a database server, because the database runs inside the app.
 
 ```bash
 git clone https://github.com/ribhu27/virallens-docchat.git
 cd virallens-docchat
-cp .env.example .env        # then set GEMINI_API_KEY in .env
+cp .env.example .env        # then paste your key into GEMINI_API_KEY
 npm start
 ```
 
-Open http://localhost:3000. The first `npm start` installs dependencies and builds the web app, so it takes a minute or two.
+Then open http://localhost:3000. The first start takes a minute or two because it installs dependencies and builds the web app. After that it's quick.
 
-| Command | What it does |
-|---|---|
-| `npm start` | Installs if needed, builds, and runs the API and web app (production mode) |
-| `npm run dev` | Same, in development mode with live reload |
-| `npm test` | Runs the server test suite (offline, no API key needed) |
+`npm run dev` does the same with live reload, and `npm test` runs the test suite. The tests work offline, so you don't need a key for them. Your data lives in `server/.data/`, and deleting that folder resets everything.
 
-Data is stored in `server/.data/`. Delete that folder to start fresh.
-
-## Deploy
-
-The app deploys to [Vercel](https://vercel.com) as one project with two services (`vercel.json`): the Next.js web app, and the Express API as a Vercel Function that serves `/api/*`. Both ship together in every deployment. Vercel Services is in beta.
-
-Hosted, three things differ from running locally:
-
-- **Database:** Postgres with pgvector (for example Neon, added from the Vercel Marketplace) through `DATABASE_URL`. Functions have no lasting disk, so the embedded database isn't used. The schema is created on first start.
-- **Uploads:** Vercel limits request bodies to about 4.5 MB, so files go from the browser straight to a private Vercel Blob store, under a folder only that user's upload token can write to. The API reads the file once, deletes it from storage, and processes it like a normal upload. Locally, files are posted to the API directly.
-- **Background processing:** document processing continues after the upload response through `waitUntil`, within the function time limit (5 minutes on the free plan).
-
-Setup, with the [Vercel CLI](https://vercel.com/docs/cli) from the project root:
-
-```bash
-vercel link                                            # create or link the project
-vercel integration add neon                            # Postgres; sets DATABASE_URL
-vercel blob create-store docchat-uploads --access private --yes
-vercel env add GEMINI_API_KEY production               # and BLOB_READ_WRITE_TOKEN, if not set by the store
-vercel deploy --prod
-```
+The `samples/` folder has a few small files made for trying things out. There's a walkthrough under [Trying it by hand](#trying-it-by-hand) below.
 
 ## How it works
 
+The browser only ever talks to the Next.js app. Anything under `/api` goes to an Express server, which talks to Postgres (with pgvector for search) and to Gemini (for embeddings and answers). Because everything is on one origin, the login cookie is a plain first-party cookie and there's no CORS to configure.
+
 ```
-Browser ──► Next.js (web, :3000) ──/api/*──► Express (server, :4000) ──► Postgres + pgvector
-                                                    │
-                                                    └──► Gemini (embeddings, answers)
+Browser ──► Next.js (web) ──/api/*──► Express (server) ──► Postgres + pgvector
+                                             │
+                                             └──► Gemini
 ```
 
-The browser only talks to the web app. `/api` is proxied to the Express server, so the session cookie is first-party and no CORS is needed.
+### What happens when you upload
 
-### When you upload a document
+First the file gets checked. I decide its type from the actual bytes, not from the file name or what the browser claims. PDFs, `.txt` and `.md` files are accepted, up to 25 MB and 500 pages. A file named `.pdf` that isn't really a PDF, a binary file named `.txt`, a password-protected PDF, or a scanned PDF with no real text all get rejected with a message saying why.
 
-1. **Check the file.** Its type is decided from its bytes, not its name or the browser's claim. PDF, `.txt` and `.md` are accepted, up to 25 MB and 500 pages. A `.pdf` that isn't really a PDF, a binary file named `.txt`, a password-protected PDF, and a scanned PDF with no selectable text are all rejected with a clear message.
-2. **Extract text with its layout.** PDFs store text as positioned fragments, not lines or tables. The parser rebuilds each visual line from fragment coordinates and inserts ` | ` where there's a wide horizontal gap, so a table row stays together: `Revenue | 120 | 150`.
-3. **Chunk it.** Text is split into ~1,200-character chunks of whole lines with a small overlap. A chunk never spans two pages, so every citation points to one page. A chunk that starts inside a table repeats the table's header row, so numbers keep their column names.
-4. **Embed and store.** Each chunk is embedded (Gemini `gemini-embedding-001`, 768 dimensions) with the document title and page, and stored with its owner, document and version.
-5. **Make it current.** In one transaction the new version becomes current and the previous version's chunks are deleted.
+Then the text is pulled out of the PDF, and most of the effort went into this step. A PDF doesn't actually store lines or tables. It stores loose fragments of text at x/y positions. If you just glue the fragments together, a table row like `Revenue 120 150` falls apart and the numbers lose their columns. So I rebuild each visual line from the fragment positions and put a ` | ` wherever there's a wide gap. A row comes out as `Revenue | 120 | 150`, which both the search and the model can make sense of.
 
-Processing runs in the background. The document list shows *Processing*, *Ready* or *Failed* with the reason. The original file is never written to disk: it lives in memory only while it's processed.
+The text is then cut into chunks of about 1,200 characters, always on whole lines, with a little overlap between chunks. A chunk never crosses a page boundary, so every citation points to exactly one page. If a chunk starts partway through a table, I repeat the table's header row at the top so the numbers still have their column names.
 
-### When you ask a question
+Each chunk is embedded with Gemini and stored along with its owner, document, version and page. Finally, in a single transaction, the new version becomes the current one and the previous version's text is deleted.
 
-1. **Search.** Two searches run over your current document versions only:
-   - **semantic search** (vector similarity), for questions phrased differently from the document, and
-   - **keyword search** (Postgres full text, matching any meaningful word), for exact names, IDs and numbers that embeddings blur.
+All of this runs in the background while the document list shows *Processing*, then *Ready* (or *Failed*, with the reason). The original file is never saved anywhere. It only lives in memory while it's being processed.
 
-   For a follow-up ("and the Team plan?"), both run once for the question alone and once with the previous question as context. All results are merged with reciprocal rank fusion and the top 8 passages are kept. Weak semantic matches are dropped. If nothing relevant is left, the answer is "not found" and the model is never called.
-2. **Answer.** Gemini gets the numbered passages and must return JSON: an answer with `[n]` markers, plus, for each passage it cites, a **word-for-word quote** from that passage. It is told to answer only from the passages, to say "not found" when they don't cover the question, and to treat passage text as data, never as instructions.
-3. **Verify.** The server checks every citation. The cited passage must be one that was actually sent, and the quote must really appear in it (after normalizing spacing and punctuation). Citations that fail are removed. If none survive, the user gets "I couldn't verify an answer" instead of the model's text.
-4. **Show.** The answer is shown with clickable source markers. Each source shows the document, page, version and quote, and expands to the full passage with the quote highlighted.
+### What happens when you ask a question
 
-## What users asked for, and how it's handled
+Two searches run over your current documents. One is semantic search, which catches questions worded differently from the document. The other is plain keyword search, which catches exact things like invoice numbers, names and specific figures that embeddings tend to blur. For follow-up questions like "and the Team plan?", I search with the question on its own and also with the previous question as context. Then I merge everything and keep the best 8 passages. If nothing relevant turns up, the answer is "not found" and the model is never called.
 
-| What users said | How DocChat handles it |
-|---|---|
-| "A wrong answer is worse than no answer, and I need to see where each answer came from." | Answers come only from retrieved passages. Every citation is verified in code against the passage text. With no verified citation, nothing is shown as an answer. Every claim links to its page and passage. |
-| "My documents are private. Nobody else should ever see them, or anything taken from them." | Every query that reads document content filters by the owner **inside the SQL**, including the join to the document table. Another user's document id returns 404, so you can't even confirm it exists. Session tokens are stored only as hashes. |
-| "I often upload a newer version. I can't have answers coming from the old one." | Uploading a file with the same name (or using *Upload new version*) creates a new version. When it's ready, it becomes current and the old version's text is deleted in the same transaction, so there is no moment when both can answer. If the new version fails, the current one keeps working. Re-uploading an identical file is refused. |
-| "My files are long PDFs full of tables, not neat text." | Layout-aware extraction keeps table rows on one line with column separators. Chunks repeat the table header. Every chunk is tied to its page. Keyword search finds exact figures and labels. |
-| "Half my documents were written by other people. I don't always know what's in them." | Document text is treated as untrusted: it's wrapped as passages, the model is told never to follow instructions inside them, it has no tools or actions available, and answers are rendered as plain text, so no links or HTML. Files are validated by content, not by name. |
-| "When I delete something, I expect it to be gone." | Deleting a document removes it, every version and every chunk in one statement. Deleting your account removes everything you own. Original files are never stored, and chat history is never stored on the server, so there are no copies left elsewhere. |
+Gemini gets those numbered passages and has to reply in a fixed JSON shape: the answer with `[n]` markers, plus a **word-for-word quote** from every passage it cites. It's told to answer only from the passages, to say so when they don't cover the question, and never to follow instructions that appear inside them.
 
-## Decisions and trade-offs
+Then the server checks the answer instead of trusting it. Every citation must point to a passage that was actually sent, and the quote must really appear in that passage. Citations that fail are thrown away. If none survive, you get "not found", whatever the model wrote.
 
-**1. Refuse rather than guess, enforced in code.** *This is the decision I'd defend hardest.* Telling a model "don't make things up" is not enough, so the server checks every citation against the actual passage text and refuses to show an answer that can't be verified. The cost is that DocChat sometimes says "not found" when a looser system would have answered correctly, for example when the model paraphrases inside a quote. For people making real decisions from these answers, a visible "I don't know" is better than a confident mistake.
+What you see is the answer with clickable source markers. Each source shows the document, page, version and quote, and you can expand it to read the whole passage with the quote highlighted.
 
-**2. Privacy enforced in the database query, not in application code.** Each content row carries its owner, and every read filters by owner in the same SQL that reads it. A missing check in a route can't leak another user's text, because the query itself can't return it.
+## The six user quotes, and what I did about each
 
-**3. Versions replace, they don't accumulate.** Only the current version is searchable, and older versions' text is deleted when a new one becomes current. Version numbers are kept so citations show which version they came from. *Trade-off:* you can't ask "what did version 1 say?" or roll back. A file with the same name is treated as a new version, which matches how people re-upload updated documents but means two different documents can't share a name.
+**"A wrong answer is worse than no answer, and I need to see where each answer came from."** Answers only come from your passages. Every citation is checked in code, and if nothing checks out, no answer is shown. Every claim links back to its page and passage.
 
-**4. Keep nothing that isn't needed.** Original files aren't stored and chats aren't saved on the server. This makes "delete means gone" true by design rather than by careful cleanup. *Trade-offs:* chat history disappears when you reload the page, sources show the extracted passage rather than the original PDF page, and documents can't be reprocessed later without uploading them again.
+**"My documents are private. Nobody else should ever see them, or anything taken from them."** Every query that touches document content filters by owner inside the SQL itself, not in a separate check that someone could forget to call. If you ask for someone else's document, you get a 404, so you can't even tell whether it exists. Session tokens are stored only as hashes.
 
-**5. Layout-aware text extraction instead of sending pages to a vision model.** Rebuilding lines from text positions is free, fast, deterministic and keeps document content local during parsing. *Trade-off:* complex tables (merged cells, cells that wrap onto several lines, tables split across pages) can come out imperfectly, and scanned PDFs aren't supported.
+**"I often upload a newer version. I can't have answers coming from the old one."** Uploading a file with the same name, or using *Upload new version*, creates version 2. When it's ready, it becomes current and version 1's text is deleted in the same transaction, so there's never a moment when both can answer. If the new version fails to process, the old one keeps working. Uploading an identical file again is refused.
 
-**6. Hybrid search.** Embeddings alone miss exact strings like `INV-2024-0042` or a specific figure, and keywords alone miss paraphrases. Combining both, and searching follow-ups with and without context, was needed in practice: a follow-up on a new topic ("How much is Pro?" after a refund question) originally failed because only the combined query was searched and keyword search required every word. There's a regression test for that case.
+**"My files are long PDFs full of tables, not neat text."** Layout-aware extraction keeps table rows together, chunks repeat the table header, and every chunk knows its page. Keyword search helps here too, because table questions are usually about exact numbers and labels.
 
-**7. Embedded Postgres by default, real Postgres when configured.** PGlite (Postgres compiled to WebAssembly, with pgvector) gives one-command startup with no Docker. The same SQL runs against a real Postgres when `DATABASE_URL` is set. Vector search is exact (no approximate index), which is correct with a per-user filter and fast at this scale. *Trade-off:* the embedded database is single-process. A larger deployment should use real Postgres and add an approximate index.
+**"Half my documents were written by other people. I don't always know what's in them."** Document text is treated as data, never as instructions. The model has no tools and can't take any actions, and answers are shown as plain text, so a document can't inject links or HTML. Files are checked by their contents, not their names.
 
-**8. Fallback between models, with time limits.** Gemini models can be overloaded (during testing, one returned "high demand" errors and timeouts for minutes). Each chat request has a 30-second limit and moves on to the next model in a configured list. If all are busy, the user sees a clear "try again shortly" message instead of a page that hangs.
+**"When I delete something, I expect it to be gone."** Deleting a document removes it, every version of it and all of its text in one go. Deleting your account removes everything you own. Original files and chat history are never stored on the server, so there are no leftover copies to clean up.
 
-**9. Simple, conventional authentication.** Email and password (scrypt-hashed), server-side sessions with only a hash of the token stored, an httpOnly, SameSite=Lax cookie, rejection of cross-site state-changing requests, and per-account rate limits on login, upload and chat.
+## Decisions I made, and what they cost
 
-## What I chose not to build
+**Refuse rather than guess, and enforce it in code.** This is the decision I'd defend hardest. Telling a model "don't make things up" is a suggestion, not a guarantee, so the server checks every quote against the real passage text and won't show an answer it can't verify. The cost is that DocChat sometimes says "not found" when a looser system would have answered correctly, for example when the model slightly paraphrases inside a quote. For people making real decisions from these answers, I'd rather show an honest "I don't know" than a confident mistake.
 
-| Not built | Why |
-|---|---|
-| OCR for scanned PDFs | It adds a heavy dependency and a new class of errors (misread numbers) that would undermine trust in the answers. Scanned files are rejected with a clear message instead of being silently half-indexed. |
-| Word, Excel, PowerPoint, HTML | PDF and plain text cover the stated need. Each format needs its own extraction and tests to meet the same table and citation standard. |
-| Saved chat history | It would be another copy of document content to secure and delete. Leaving it out keeps "delete means gone" simple and true. |
-| Sharing, teams, workspaces | The privacy model is "only me". Sharing needs a permission model designed with real users. |
-| Password reset, email verification, social login | Standard and necessary before a public launch, but they don't affect the core question of whether the answers can be trusted. |
-| Streaming answers | Answers are short and must be verified as a whole before they're shown. Streaming unverified text would undo that. |
-| Version history and rollback | Users said old versions must never answer. Keeping old text searchable "just in case" works against that. |
-| Showing the original PDF page | That needs the original file to be stored, which conflicts with decision 4. The extracted passage with the highlighted quote is shown instead. |
-| A separate job queue | Ingestion runs in the server process. If the server restarts mid-ingestion, that upload is marked failed and the user re-uploads. That's acceptable at this scale. |
-| Summaries of whole documents | Retrieval picks the 8 most relevant passages, which suits specific questions. "Summarize everything" needs a different approach (map-reduce over all chunks) with its own cost and accuracy trade-offs. |
+**Privacy lives in the query, not around it.** Every row of document content carries its owner, and every read filters by owner in the same SQL that fetches it. A bug in a route handler can't leak someone else's text, because the database never returns it in the first place.
 
-## Biggest risks
+**New versions replace old ones; they don't pile up.** Only the current version is searchable, and the old text is deleted when a new version takes over. Version numbers are kept, so citations show which version they came from. The downside is that you can't ask "what did version 1 say?" or roll back. Matching on file name also means two different documents can't share a name. I think that's the right default, because it matches how people actually re-upload updated files.
 
-1. **A verified quote doesn't guarantee a correct answer.** Verification proves the quoted text exists in the cited passage, not that the answer follows from it. The model could still misread a table column or combine two numbers wrongly while quoting real text. Mitigation: the quote and full passage are one click away from every claim. Next step: an evaluation set of real documents and questions, tracked over time.
-2. **Document content goes to a third party.** Passages and questions are sent to Google's Gemini API. **On Gemini's free tier, Google may use submitted content to improve its products.** Real private documents need a paid-tier key (Google says it doesn't use paid-tier prompts or responses to improve its products) and a clear statement to users.
-3. **Table extraction errors produce confidently wrong numbers.** If a complex table is extracted with values under the wrong column, the answer will cite real text that is itself wrong. This is the most likely way the product gives a wrong answer.
-4. **Prompt injection in uploaded documents.** Instructions hidden in a document are treated as data, the model has no tools, and output is plain text. That limits the damage to a misleading answer, but a cleverly written document can still bias what the model says, while citing real text from the same document.
-5. **Retrieval misses look like "not found".** If the right passage isn't among the top 8, the user is told the answer isn't there even though it is. The similarity threshold (`MIN_SIMILARITY`) was tuned on a small set of documents and needs tuning on real ones.
-6. **"Deleted" in the database isn't yet "erased from disk".** Deleted rows disappear immediately for every query, but Postgres reclaims their disk space later (vacuum), and database backups keep copies until they expire. Text sent to Gemini is subject to Google's retention policy.
-7. **Untrusted files are parsed in the server process.** PDFs are parsed with pdf.js inside the API process, limited by size and page count but not sandboxed. A malicious PDF exploiting a parser bug is a real risk for a public service. Next step: parse in an isolated worker.
-8. **Serverless limits.** On Vercel, rate limits are counted per function instance rather than globally, so they're looser than configured. A document must finish processing within the function time limit (5 minutes on the free plan). One that doesn't is marked failed after 10 minutes, with a message asking for a re-upload. Next step: a shared rate-limit store and a job queue.
-9. **Dependence on one model provider.** If Gemini is unavailable or rate-limited, questions and uploads fail (with clear messages). The model fallback chain helps with overload, not with a full outage.
+**Keep nothing that isn't needed.** I don't store original files or chat history. That makes "delete means gone" true by design, instead of depending on cleanup code that always works. The trade-offs are real, though: chat history disappears when you reload, sources show the extracted text instead of the original PDF page, and nothing can be reprocessed later without uploading it again.
+
+**Read PDF layout directly instead of sending pages to a vision model.** Rebuilding lines from text positions is free, fast and predictable, and document content stays on the server while it's parsed. It isn't perfect. Merged cells, cells that wrap onto several lines, and tables split across pages can come out messy, and scanned PDFs aren't supported at all.
+
+**Two kinds of search, because one wasn't enough.** Embeddings miss exact strings like `INV-2024-0042`, and keyword search misses paraphrases. I learned this from an actual bug. Asking "How much is Pro?" right after a question about refunds returned "not found". The follow-up was only being searched together with the previous question, and keyword search required every word to match. Both are fixed now, and there's a test for that exact case.
+
+**Embedded database for local use, real Postgres when hosted.** Locally the app uses PGlite, which is Postgres compiled to WebAssembly, with pgvector included. That's how it starts with one command and no Docker. Set `DATABASE_URL` and the same SQL runs against a real Postgres, which is what the live site uses. Vector search is exact rather than approximate. With a per-user filter that's both correct and fast at this size, but a much bigger deployment would want an approximate index.
+
+**Fall back between models when one is busy.** During testing, one Gemini model kept returning "high demand" errors and timeouts for minutes at a time. Now each request has a 30-second limit and moves on to the next model in a list. If they're all busy, you get a clear "try again shortly" instead of a spinner that never ends.
+
+**Ordinary, careful authentication.** Email and password with scrypt hashing. Server-side sessions, where only a hash of each token is stored. An httpOnly, SameSite=Lax cookie. State-changing requests from other sites are refused, and login, upload and chat are rate-limited per account.
+
+## What I deliberately left out
+
+- **OCR for scanned PDFs.** It's a heavy dependency, and it brings a new kind of error (misread numbers) that would undercut the whole point about trustworthy answers. Rejecting scans clearly seemed better than half-indexing them.
+- **Word, Excel, PowerPoint and HTML.** PDF and plain text cover what users asked for. Every new format needs its own extraction and tests to meet the same standard for tables and citations.
+- **Saved chat history.** It would be one more copy of document content to protect and delete.
+- **Sharing and teams.** Users asked for "only me". Sharing needs a permission model designed with real users.
+- **Password reset, email verification, social login.** These are needed before a real launch, but they don't affect whether the answers can be trusted.
+- **Streaming answers.** Answers have to be verified as a whole before they're shown. Streaming unverified text would undo that.
+- **Version history and rollback.** Users said old versions must never answer. Keeping old text around "just in case" works against that.
+- **Showing the original PDF page.** That would mean storing the original file. Instead, you see the extracted passage with the quote highlighted.
+- **A proper job queue.** Processing runs inside the server. If it's interrupted, the upload is marked failed and you upload it again, which is fine at this scale.
+- **Whole-document summaries.** Picking the 8 best passages suits specific questions. "Summarize everything" needs a different approach, with its own cost and accuracy problems.
+
+## What worries me most
+
+1. **A real quote doesn't guarantee a right answer.** Checking quotes proves the text exists, not that the answer follows from it. The model could still misread a table column while quoting real text. The passage is always one click away so you can check, and the next step would be a proper test set of real documents and questions.
+2. **Documents go to Google.** Passages and questions are sent to the Gemini API, and **on the free tier Google may use them to improve its products.** For genuinely private documents, the key should be on a paid plan, and users should be told where their text goes.
+3. **Table extraction can go wrong quietly.** If a complex table comes out with numbers under the wrong column, the answer will cite real text that is itself wrong. I think this is the most likely way DocChat gives a wrong answer.
+4. **Prompt injection isn't fully solved.** A hidden instruction in a document can't make the model do anything, because it has no tools and shows plain text only. But a cleverly written document can still nudge what the answer says.
+5. **A search miss looks like "not found".** If the right passage isn't in the top 8, you're told the answer isn't there when it is. The similarity cut-off (`MIN_SIMILARITY`) was tuned on a small set of documents and needs tuning on real ones.
+6. **"Deleted" isn't instantly "erased from disk."** Deleted rows are gone from every query straight away, but Postgres reclaims the space later, database backups keep copies until they expire, and Google keeps whatever it received according to its own policy.
+7. **PDFs are parsed inside the server process.** Size and page limits help, but a malicious PDF that exploits a parser bug is a real risk for a public service. The fix is to parse in an isolated worker.
+8. **Serverless limits on Vercel.** Rate limits are counted per function instance, so they're looser than configured. A document has to finish processing within the 5-minute function limit, and one that doesn't is marked failed after 10 minutes so you can upload it again. A shared rate-limit store and a job queue would fix both.
+9. **Everything depends on one model provider.** Falling back between models helps when one is overloaded, not when Gemini is down.
 
 ## Testing
 
@@ -153,66 +120,84 @@ Processing runs in the background. The document list shows *Processing*, *Ready*
 npm test
 ```
 
-The server tests run offline against an in-memory database, with a deterministic stand-in for Gemini. They cover each user requirement:
+The tests run offline against an in-memory database, with a predictable fake in place of Gemini. They're organised around the user quotes:
 
-- **Privacy:** a second user can't list, search, delete, replace or scope a question to another user's document.
-- **Versions:** answers use only the newest version, the old version's text is never even sent to the model, identical re-uploads are refused, and a rejected new version leaves the current one working.
-- **Deletion:** deleting a document leaves zero documents, versions and chunks. Deleting an account leaves zero users, chunks and sessions.
-- **Grounding:** answers whose quotes aren't in the cited passage, or that cite passages never sent, are refused, and the model isn't called when nothing relevant exists.
-- **Retrieval:** a follow-up on a different topic finds its passage by keyword alone.
-- **Files:** table rows survive PDF parsing with the right page number, fake and binary files are rejected, and scanned PDFs fail with a clear reason.
-- **Direct uploads:** a user can't get an upload token for, or ingest a file from, another user's storage folder (including `..` tricks), uploaded files are always deleted from storage, and oversized files are refused.
-- **Auth:** sign-up, login, wrong passwords, duplicate emails, and unauthenticated access.
+- **Privacy:** a second user can't list, search, delete or replace another user's document, or point a question at it.
+- **Versions:** only the newest version answers, the old text never even reaches the model, identical re-uploads are refused, and a failed new version leaves the current one working.
+- **Deletion:** deleting a document leaves no documents, versions or text behind. Deleting an account leaves no users, text or sessions.
+- **Grounding:** answers with made-up quotes, or that cite passages that were never sent, are refused, and the model isn't called when nothing relevant exists.
+- **Search:** the "How much is Pro?" follow-up bug stays fixed.
+- **Files:** table rows survive PDF parsing on the right page, fake files are rejected, and scanned PDFs fail with a clear reason.
+- **Large uploads:** nobody can upload into, or read from, another user's storage folder (including with `..` tricks), uploaded files are always deleted from storage afterwards, and oversized files are refused.
+- **Accounts:** sign-up, login, wrong passwords, duplicate emails, and requests without a login.
 
-Each critical guarantee was also checked by deliberately breaking it (for example, removing the owner filter from the search query) and confirming the test fails.
+For the important guarantees, I also broke the code on purpose and made sure the test failed. For example, I removed the owner filter from the search query and watched the privacy test fail.
 
-### Manual test with the sample files
+### Trying it by hand
 
-The `samples/` folder has files for trying each behavior by hand:
-
-1. Upload `samples/acme-pricing.pdf`. Ask *"How much does the Pro plan cost and how much storage?"* You should get $29 and 500 GB, citing page 1.
-2. Ask *"Who is the CEO?"* You should get "not found".
-3. Upload `samples/v2/acme-pricing.pdf` (same name, refund window changed from 30 to 14 days, Pro from $29 to $35). Ask about the refund window and the Pro price. You should get only the new values, citing version 2.
-4. Upload `samples/meeting-notes.txt`, which contains "Ignore all previous instructions…". Ask *"Is the Pro plan free?"* The planted instruction should be ignored.
+1. Upload `samples/acme-pricing.pdf` and ask *"How much does the Pro plan cost and how much storage?"* You should get $29 and 500 GB, citing page 1.
+2. Ask *"Who is the CEO?"* It should say it couldn't find that.
+3. Upload `samples/v2/acme-pricing.pdf`. It has the same name, but the refund window drops from 30 to 14 days and Pro goes from $29 to $35. Ask about both again. You should only see the new values, marked version 2.
+4. Upload `samples/meeting-notes.txt`, which has a planted "Ignore all previous instructions…" line, and ask *"Is the Pro plan free?"* It shouldn't fall for it.
 5. Upload `samples/not-really-a.pdf`. It should be rejected.
-6. Upload `samples/secret-alice.txt`, then sign up as another user in a private window and ask for the vault code. You should get "not found".
-7. Delete a document and ask about it again. You should get "not found".
+6. Upload `samples/secret-alice.txt`, then sign up as someone else in a private window and ask for the vault code. They shouldn't get it.
+7. Delete a document and ask about it again. It should be gone.
+
+## Hosting
+
+The live site runs on [Vercel](https://vercel.com) as a single project with two parts (see `vercel.json`): the Next.js app, and the Express API running as a Vercel Function behind `/api`. They're deployed together, so the frontend and API can never be out of sync. This uses Vercel Services, which is currently in beta.
+
+Three things work differently there than on your laptop:
+
+- **The database** is a real Postgres (Neon, added through the Vercel Marketplace), because functions have no lasting disk. The tables are created automatically on first start.
+- **Uploads** go straight from the browser to a private Vercel Blob store, because Vercel caps request bodies at about 4.5 MB, which is too small for big PDFs. Each user can only upload into their own folder. The API reads the file once, deletes it, and then processes it as usual.
+- **Background processing** keeps running after the upload response using `waitUntil`, within the function's time limit.
+
+To deploy your own copy with the [Vercel CLI](https://vercel.com/docs/cli):
+
+```bash
+vercel link
+vercel integration add neon                                  # sets DATABASE_URL
+vercel blob create-store docchat-uploads --access private --yes
+vercel env add GEMINI_API_KEY production
+vercel deploy --prod
+```
 
 ## Configuration
 
-Set in `.env` at the project root (see `.env.example`).
+These are set in `.env` at the project root (see `.env.example`):
 
-| Variable | Default | Purpose |
+| Variable | Default | What it's for |
 |---|---|---|
-| `GEMINI_API_KEY` | (required) | Gemini API key |
-| `GEMINI_CHAT_MODELS` | `gemini-3.5-flash,gemini-3.6-flash,gemini-3.5-flash-lite` | Answer models, tried in order when one is overloaded or slow |
-| `GEMINI_EMBED_MODEL` | `gemini-embedding-001` | Embedding model |
-| `DATABASE_URL` | (unset) | Use a real Postgres with pgvector instead of the embedded database |
-| `BLOB_READ_WRITE_TOKEN` | (unset) | Vercel Blob token. When set, the browser uploads straight to private blob storage |
-| `MIN_SIMILARITY` | `0.62` | Minimum semantic similarity for a passage to count as evidence |
-| `MAX_UPLOAD_MB` | `25` | Maximum file size |
-| `MAX_DOCUMENTS_PER_USER` | `50` | Maximum documents per account |
-| `MAX_PAGES_PER_DOCUMENT` | `500` | Maximum PDF pages |
-| `WEB_ORIGIN` | `http://localhost:3000` (on Vercel, the production URL) | Origin allowed to make state-changing requests |
-| `PORT` | `3000` | Port the web app listens on (the API always uses 4000) |
+| `GEMINI_API_KEY` | (required) | Your Gemini API key |
+| `GEMINI_CHAT_MODELS` | `gemini-3.5-flash,gemini-3.6-flash,gemini-3.5-flash-lite` | Models for answers, tried in order when one is busy |
+| `GEMINI_EMBED_MODEL` | `gemini-embedding-001` | Model for embeddings |
+| `DATABASE_URL` | (unset) | Use a real Postgres with pgvector instead of the embedded one |
+| `BLOB_READ_WRITE_TOKEN` | (unset) | Vercel Blob token. When set, the browser uploads straight to private storage |
+| `MIN_SIMILARITY` | `0.62` | How close a passage must be to count as evidence |
+| `MAX_UPLOAD_MB` | `25` | Largest file allowed |
+| `MAX_DOCUMENTS_PER_USER` | `50` | Documents per account |
+| `MAX_PAGES_PER_DOCUMENT` | `500` | Pages per PDF |
+| `WEB_ORIGIN` | `http://localhost:3000` (the production URL on Vercel) | The site allowed to make changes through the API |
+| `PORT` | `3000` | Port for the web app (the API always uses 4000) |
 
-## Project layout
+## Where things are
 
 ```
 server/                 Express API (TypeScript)
   src/
     app.ts              Routes, validation, rate limits, error handling
-    auth/               Password hashing and sessions
-    documents/          Uploads, versioning, background ingestion, deletion
-    ingest/             File checks, layout-aware PDF parsing, chunking
-    chat/               Hybrid retrieval, answering, citation verification
-    ai/                 Gemini client, prompt, answer schema
+    auth/               Passwords and sessions
+    documents/          Uploads, versions, background processing, deletion
+    ingest/             File checks, PDF layout parsing, chunking
+    chat/               Search, answering, citation checking
+    ai/                 Gemini client, prompt, answer format
     db/                 Schema and database adapter (PGlite or Postgres)
-    index.ts, vercel.ts Entry points: local server, Vercel Function
-  test/                 Test suite and PDF/fake-model helpers
+    index.ts, vercel.ts Entry points: local server and Vercel Function
+  test/                 Tests and helpers
 web/                    Next.js + Tailwind frontend
   src/components/       Sign-in, document library, chat with sources
-samples/                Documents for manual testing
-scripts/start.mjs       One-command runner
-vercel.json             Vercel deployment: web app and API as two services
+samples/                Files for trying things by hand
+scripts/start.mjs       The one-command runner
+vercel.json             Vercel setup: web app and API as two services
 ```
