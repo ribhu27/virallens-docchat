@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { AiProvider, ModelAnswer, Source } from "../src/ai/types.ts";
 import { createApp } from "../src/app.ts";
 import { EMBEDDING_DIM, loadConfig } from "../src/config.ts";
-import { createPgliteDb } from "../src/db/index.ts";
+import { createPgliteDb } from "../src/db/pglite.ts";
 
 /**
  * Deterministic stand-in for Gemini: bag-of-words embeddings (so similar wording =

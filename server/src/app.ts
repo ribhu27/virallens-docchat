@@ -1,3 +1,5 @@
+import { del, get } from "@vercel/blob";
+import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import cookieParser from "cookie-parser";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -42,10 +44,22 @@ const askBody = z.object({
   documentIds: z.array(uuid).max(50).optional(),
 });
 
-export function createApp(deps: { db: Db; ai: AiProvider; config: Config }) {
+const fromUploadBody = z.object({
+  pathname: z.string().min(1).max(1024),
+  filename: z.string().min(1).max(300),
+  replaceDocumentId: uuid.optional(),
+});
+
+export function createApp(deps: {
+  db: Db;
+  ai: AiProvider;
+  config: Config;
+  /** Keeps background ingestion alive after the response (needed on serverless hosts). */
+  background?: (job: Promise<unknown>) => void;
+}) {
   const { db, ai, config } = deps;
   const auth = createAuthService(db);
-  const documents = createDocumentService(db, ai, config);
+  const documents = createDocumentService(db, ai, config, deps.background);
   const chat = createChatService(db, ai, config);
   const isProd = config.NODE_ENV === "production";
   const isTest = config.NODE_ENV === "test";
@@ -103,6 +117,11 @@ export function createApp(deps: { db: Db; ai: AiProvider; config: Config }) {
     res.json({ ok: true });
   });
 
+  // Tells the web app how to upload: straight to blob storage when it's configured.
+  app.get("/api/config", (_req, res) => {
+    res.json({ directUpload: !!config.BLOB_READ_WRITE_TOKEN, maxUploadMb: config.MAX_UPLOAD_MB });
+  });
+
   // ---- Auth ----
   const authLimit = limiter(15 * 60_000, 20, (req) => `auth:${String(req.body?.email ?? "").toLowerCase()}`);
 
@@ -127,7 +146,7 @@ export function createApp(deps: { db: Db; ai: AiProvider; config: Config }) {
   });
 
   app.get("/api/auth/me", requireUser, (req, res) => {
-    res.json({ email: req.user!.email });
+    res.json({ email: req.user!.email, id: req.user!.id });
   });
 
   app.delete("/api/auth/account", requireUser, async (req, res) => {
@@ -159,6 +178,61 @@ export function createApp(deps: { db: Db; ai: AiProvider; config: Config }) {
       res.status(202).json(result);
     },
   );
+
+  // ---- Direct uploads (Vercel Blob) ----
+  // Hosts like Vercel cap request bodies at ~4.5 MB, so large files go from the browser straight
+  // to private blob storage. Each user may only write under their own prefix; the API then reads
+  // the file once, deletes it from storage, and ingests it exactly like a regular upload.
+  const ownsUploadPath = (userId: string, pathname: string) =>
+    pathname.startsWith(`uploads/${userId}/`) && !/(^|\/)\.\.?(\/|$)|\\|\/\//.test(pathname);
+  const requireDirectUpload = (_req: Request, _res: Response, next: NextFunction) =>
+    next(config.BLOB_READ_WRITE_TOKEN ? undefined : new HttpError(404, "Not found."));
+
+  app.post(
+    "/api/uploads/token",
+    requireDirectUpload,
+    requireUser,
+    limiter(60 * 60_000, 60, (req) => `upload:${req.user!.id}`),
+    async (req, res) => {
+      const result = await handleUpload({
+        body: req.body as HandleUploadBody,
+        request: req,
+        token: config.BLOB_READ_WRITE_TOKEN,
+        onBeforeGenerateToken: async (pathname) => {
+          if (!ownsUploadPath(req.user!.id, pathname)) throw new HttpError(403, "Upload refused.");
+          return {
+            maximumSizeInBytes: config.MAX_UPLOAD_MB * 1024 * 1024,
+            addRandomSuffix: true,
+            validUntil: Date.now() + 10 * 60_000,
+          };
+        },
+      });
+      res.json(result);
+    },
+  );
+
+  app.post("/api/documents/from-upload", requireDirectUpload, requireUser, async (req, res) => {
+    const body = fromUploadBody.parse(req.body);
+    if (!ownsUploadPath(req.user!.id, body.pathname)) throw new HttpError(403, "Upload refused.");
+    let buffer: Buffer;
+    try {
+      const blob = await get(body.pathname, { access: "private", token: config.BLOB_READ_WRITE_TOKEN });
+      if (!blob || blob.statusCode !== 200) throw new HttpError(400, "Upload not found. Please try again.");
+      buffer = await readCapped(blob.stream, config.MAX_UPLOAD_MB * 1024 * 1024);
+    } finally {
+      // The original file is never kept: delete it whether or not reading worked.
+      await del(body.pathname, { token: config.BLOB_READ_WRITE_TOKEN }).catch((err) =>
+        console.error("Failed to delete uploaded blob:", err),
+      );
+    }
+    const result = await documents.upload({
+      userId: req.user!.id,
+      filename: sanitizeFilename(body.filename),
+      buffer,
+      replaceDocumentId: body.replaceDocumentId,
+    });
+    res.status(202).json(result);
+  });
 
   app.delete("/api/documents/:id", requireUser, async (req, res) => {
     await documents.remove(req.user!.id, uuid.parse(req.params.id));
@@ -196,6 +270,17 @@ export function createApp(deps: { db: Db; ai: AiProvider; config: Config }) {
   });
 
   return { app, documents };
+}
+
+async function readCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Buffer> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of stream) {
+    size += part.length;
+    if (size > maxBytes) throw new HttpError(413, "File is too large.");
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
 }
 
 function sanitizeFilename(name: string) {

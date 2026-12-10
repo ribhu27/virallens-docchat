@@ -38,13 +38,23 @@ Data is stored in `server/.data/`. Delete that folder to start fresh.
 
 ## Deploy
 
-`render.yaml` deploys the app to [Render](https://render.com) as a single free web service: the web app serves the public port and the API runs beside it on an internal port.
+The app deploys to [Vercel](https://vercel.com) as one project with two services (`vercel.json`): the Next.js web app, and the Express API as a Vercel Function that serves `/api/*`. Both ship together in every deployment. Vercel Services is in beta.
 
-1. Create a free Postgres database at [Neon](https://neon.tech) and copy its connection string. Postgres is needed because a free Render service loses its disk on every restart, which would wipe the embedded database. The schema, including the pgvector extension, is created on first start.
-2. In Render, choose **New > Blueprint** and select this repository.
-3. Enter `GEMINI_API_KEY` and `DATABASE_URL` when asked, and deploy.
+Hosted, three things differ from running locally:
 
-The free plan sleeps after 15 minutes without traffic, so the first request after a pause takes about a minute.
+- **Database:** Postgres with pgvector (for example Neon, added from the Vercel Marketplace) through `DATABASE_URL`. Functions have no lasting disk, so the embedded database isn't used. The schema is created on first start.
+- **Uploads:** Vercel limits request bodies to about 4.5 MB, so files go from the browser straight to a private Vercel Blob store, under a folder only that user's upload token can write to. The API reads the file once, deletes it from storage, and processes it like a normal upload. Locally, files are posted to the API directly.
+- **Background processing:** document processing continues after the upload response through `waitUntil`, within the function time limit (5 minutes on the free plan).
+
+Setup, with the [Vercel CLI](https://vercel.com/docs/cli) from the project root:
+
+```bash
+vercel link                                            # create or link the project
+vercel integration add neon                            # Postgres; sets DATABASE_URL
+vercel blob create-store docchat-uploads --access private --yes
+vercel env add GEMINI_API_KEY production               # and BLOB_READ_WRITE_TOKEN, if not set by the store
+vercel deploy --prod
+```
 
 ## How it works
 
@@ -132,7 +142,8 @@ Processing runs in the background. The document list shows *Processing*, *Ready*
 5. **Retrieval misses look like "not found".** If the right passage isn't among the top 8, the user is told the answer isn't there even though it is. The similarity threshold (`MIN_SIMILARITY`) was tuned on a small set of documents and needs tuning on real ones.
 6. **"Deleted" in the database isn't yet "erased from disk".** Deleted rows disappear immediately for every query, but Postgres reclaims their disk space later (vacuum), and database backups keep copies until they expire. Text sent to Gemini is subject to Google's retention policy.
 7. **Untrusted files are parsed in the server process.** PDFs are parsed with pdf.js inside the API process, limited by size and page count but not sandboxed. A malicious PDF exploiting a parser bug is a real risk for a public service. Next step: parse in an isolated worker.
-8. **Dependence on one model provider.** If Gemini is unavailable or rate-limited, questions and uploads fail (with clear messages). The model fallback chain helps with overload, not with a full outage.
+8. **Serverless limits.** On Vercel, rate limits are counted per function instance rather than globally, so they're looser than configured. A document must finish processing within the function time limit (5 minutes on the free plan). One that doesn't is marked failed after 10 minutes, with a message asking for a re-upload. Next step: a shared rate-limit store and a job queue.
+9. **Dependence on one model provider.** If Gemini is unavailable or rate-limited, questions and uploads fail (with clear messages). The model fallback chain helps with overload, not with a full outage.
 
 ## Testing
 
@@ -148,6 +159,7 @@ The server tests run offline against an in-memory database, with a deterministic
 - **Grounding:** answers whose quotes aren't in the cited passage, or that cite passages never sent, are refused, and the model isn't called when nothing relevant exists.
 - **Retrieval:** a follow-up on a different topic finds its passage by keyword alone.
 - **Files:** table rows survive PDF parsing with the right page number, fake and binary files are rejected, and scanned PDFs fail with a clear reason.
+- **Direct uploads:** a user can't get an upload token for, or ingest a file from, another user's storage folder (including `..` tricks), uploaded files are always deleted from storage, and oversized files are refused.
 - **Auth:** sign-up, login, wrong passwords, duplicate emails, and unauthenticated access.
 
 Each critical guarantee was also checked by deliberately breaking it (for example, removing the owner filter from the search query) and confirming the test fails.
@@ -174,11 +186,12 @@ Set in `.env` at the project root (see `.env.example`).
 | `GEMINI_CHAT_MODELS` | `gemini-3.5-flash,gemini-3.6-flash,gemini-3.5-flash-lite` | Answer models, tried in order when one is overloaded or slow |
 | `GEMINI_EMBED_MODEL` | `gemini-embedding-001` | Embedding model |
 | `DATABASE_URL` | (unset) | Use a real Postgres with pgvector instead of the embedded database |
+| `BLOB_READ_WRITE_TOKEN` | (unset) | Vercel Blob token. When set, the browser uploads straight to private blob storage |
 | `MIN_SIMILARITY` | `0.62` | Minimum semantic similarity for a passage to count as evidence |
 | `MAX_UPLOAD_MB` | `25` | Maximum file size |
 | `MAX_DOCUMENTS_PER_USER` | `50` | Maximum documents per account |
 | `MAX_PAGES_PER_DOCUMENT` | `500` | Maximum PDF pages |
-| `WEB_ORIGIN` | `http://localhost:3000` (on Render, the service URL) | Origin allowed to make state-changing requests |
+| `WEB_ORIGIN` | `http://localhost:3000` (on Vercel, the production URL) | Origin allowed to make state-changing requests |
 | `PORT` | `3000` | Port the web app listens on (the API always uses 4000) |
 
 ## Project layout
@@ -193,9 +206,11 @@ server/                 Express API (TypeScript)
     chat/               Hybrid retrieval, answering, citation verification
     ai/                 Gemini client, prompt, answer schema
     db/                 Schema and database adapter (PGlite or Postgres)
+    index.ts, vercel.ts Entry points: local server, Vercel Function
   test/                 Test suite and PDF/fake-model helpers
 web/                    Next.js + Tailwind frontend
   src/components/       Sign-in, document library, chat with sources
 samples/                Documents for manual testing
 scripts/start.mjs       One-command runner
+vercel.json             Vercel deployment: web app and API as two services
 ```

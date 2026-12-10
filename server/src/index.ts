@@ -1,37 +1,20 @@
-import { mkdirSync } from "node:fs";
+// Local / long-running server entry point.
 import { resolve } from "node:path";
 import { config as loadEnv } from "dotenv";
-import { createGeminiProvider } from "./ai/gemini.ts";
-import { createApp } from "./app.ts";
-import { loadConfig } from "./config.ts";
-import { createPgliteDb, createPostgresDb } from "./db/index.ts";
+import { bootstrap } from "./bootstrap.ts";
 
 loadEnv({ path: resolve(import.meta.dirname, "../../.env") });
-const config = loadConfig();
 
-if (!config.GEMINI_API_KEY) {
-  console.error("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.");
+let started;
+try {
+  // One long-running process: anything still "processing" at startup was interrupted.
+  started = await bootstrap({ staleIngestionMinutes: 0 });
+} catch (err) {
+  console.error((err as Error).message);
   process.exit(1);
 }
+const { app, db, config } = started;
 
-let db;
-if (config.DATABASE_URL) {
-  db = await createPostgresDb(config.DATABASE_URL);
-  console.log("Database: Postgres (DATABASE_URL)");
-} else {
-  const dir = resolve(import.meta.dirname, "..", config.PGLITE_DATA_DIR);
-  mkdirSync(dir, { recursive: true });
-  db = await createPgliteDb(dir);
-  console.log(`Database: embedded PGlite at ${dir}`);
-}
-
-const ai = createGeminiProvider({
-  apiKey: config.GEMINI_API_KEY,
-  chatModels: config.GEMINI_CHAT_MODELS,
-  embedModel: config.GEMINI_EMBED_MODEL,
-});
-
-const { app } = createApp({ db, ai, config });
 const server = app.listen(config.PORT, () => {
   console.log(`API listening on http://localhost:${config.PORT}`);
 });

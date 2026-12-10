@@ -34,7 +34,13 @@ export interface DocumentSummary {
   pendingVersion: number | null;
 }
 
-export function createDocumentService(db: Db, ai: AiProvider, config: Config) {
+export function createDocumentService(
+  db: Db,
+  ai: AiProvider,
+  config: Config,
+  /** Keeps background work alive after the response is sent (serverless hosts stop otherwise). */
+  background: (job: Promise<unknown>) => void = () => {},
+) {
   /** Tracks in-flight ingestions so tests (and shutdown) can wait for them. */
   const jobs = new Set<Promise<void>>();
 
@@ -98,6 +104,7 @@ export function createDocumentService(db: Db, ai: AiProvider, config: Config) {
     // Ingest in the background; the raw file only lives in memory until this finishes.
     const job = ingest(input.userId, documentId, versionId, title, input.buffer, kind).finally(() => jobs.delete(job));
     jobs.add(job);
+    background(job);
 
     return { documentId, versionId, version: versionNo };
   }
