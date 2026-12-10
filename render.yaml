@@ -1,0 +1,24 @@
+# Render Blueprint: one web service running the web app and the API together.
+# In Render: New > Blueprint > pick this repo, then fill in the two secret values it asks for.
+services:
+  - type: web
+    name: virallens-docchat
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: cd server && npm ci --include=dev && cd ../web && npm ci --include=dev && npm run build
+    startCommand: node scripts/start.mjs --skip-build
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "26"
+      - key: NODE_ENV
+        value: production
+      # Secrets: entered in the Render dashboard, never committed.
+      - key: GEMINI_API_KEY
+        sync: false
+      # Postgres with pgvector, e.g. a free Neon database. The free web service's disk is
+      # wiped on every restart, so the embedded database would lose all data.
+      - key: DATABASE_URL
+        sync: false

@@ -36,6 +36,8 @@ export async function createPgliteDb(dataDir?: string): Promise<Db> {
 /** Real Postgres with the pgvector extension available. */
 export async function createPostgresDb(url: string): Promise<Db> {
   const pool = new pg.Pool({ connectionString: url, max: 10 });
+  // Hosted Postgres closes idle connections; without this listener that would crash the process.
+  pool.on("error", (err) => console.error("Postgres idle client error:", err.message));
   const out: Db = {
     async query<T>(sql: string, params: unknown[] = []) {
       const res = await pool.query(sql, params);

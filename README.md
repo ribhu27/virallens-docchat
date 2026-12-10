@@ -5,6 +5,7 @@ Sign up, upload your documents, and ask questions in plain language. Every answe
 ## Contents
 
 - [Run it](#run-it)
+- [Deploy](#deploy)
 - [How it works](#how-it-works)
 - [What users asked for, and how it's handled](#what-users-asked-for-and-how-its-handled)
 - [Decisions and trade-offs](#decisions-and-trade-offs)
@@ -34,6 +35,16 @@ Open http://localhost:3000. The first `npm start` installs dependencies and buil
 | `npm test` | Runs the server test suite (offline, no API key needed) |
 
 Data is stored in `server/.data/`. Delete that folder to start fresh.
+
+## Deploy
+
+`render.yaml` deploys the app to [Render](https://render.com) as a single free web service: the web app serves the public port and the API runs beside it on an internal port.
+
+1. Create a free Postgres database at [Neon](https://neon.tech) and copy its connection string. Postgres is needed because a free Render service loses its disk on every restart, which would wipe the embedded database. The schema, including the pgvector extension, is created on first start.
+2. In Render, choose **New > Blueprint** and select this repository.
+3. Enter `GEMINI_API_KEY` and `DATABASE_URL` when asked, and deploy.
+
+The free plan sleeps after 15 minutes without traffic, so the first request after a pause takes about a minute.
 
 ## How it works
 
@@ -167,8 +178,8 @@ Set in `.env` at the project root (see `.env.example`).
 | `MAX_UPLOAD_MB` | `25` | Maximum file size |
 | `MAX_DOCUMENTS_PER_USER` | `50` | Maximum documents per account |
 | `MAX_PAGES_PER_DOCUMENT` | `500` | Maximum PDF pages |
-| `WEB_ORIGIN` | `http://localhost:3000` | Origin allowed to make state-changing requests |
-| `PORT` | `4000` | API port |
+| `WEB_ORIGIN` | `http://localhost:3000` (on Render, the service URL) | Origin allowed to make state-changing requests |
+| `PORT` | `3000` | Port the web app listens on (the API always uses 4000) |
 
 ## Project layout
 

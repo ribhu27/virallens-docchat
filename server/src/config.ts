@@ -14,7 +14,8 @@ const schema = z.object({
     .transform((s) => s.split(",").map((m) => m.trim()).filter(Boolean)),
   GEMINI_EMBED_MODEL: z.string().default("gemini-embedding-001"),
   // Origin of the web app, for CORS-free same-origin setups this is only used to build absolute links.
-  WEB_ORIGIN: z.string().default("http://localhost:3000"),
+  // Render sets RENDER_EXTERNAL_URL to the service's public URL.
+  WEB_ORIGIN: z.string().default(process.env.RENDER_EXTERNAL_URL ?? "http://localhost:3000"),
   MAX_UPLOAD_MB: z.coerce.number().default(25),
   MAX_DOCUMENTS_PER_USER: z.coerce.number().default(50),
   MAX_PAGES_PER_DOCUMENT: z.coerce.number().default(500),
