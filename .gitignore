@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.data/
+server/.data/
+*.log
+.DS_Store
+ViralLens_Take-Home__Chat_With_Your_Documents.pdf

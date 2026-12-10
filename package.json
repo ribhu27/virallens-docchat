@@ -1,0 +1,13 @@
+{
+  "name": "docchat",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "dev": "node scripts/start.mjs --dev",
+    "test": "npm --prefix server test",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix web exec tsc -- --noEmit"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
